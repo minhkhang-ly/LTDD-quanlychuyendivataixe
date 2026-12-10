@@ -11,6 +11,7 @@ import '../../models/sensor_settings.dart';
 import '../../services/database_service.dart';
 import '../../services/alert_service.dart';
 import '../../services/motion_sensor_service.dart';
+import '../../services/routing_service.dart';
 import '../../screens/sos_countdown_screen.dart';
 import '../../theme/app_theme.dart';
 
@@ -177,15 +178,34 @@ class DriverActiveTripScreen extends StatefulWidget {
 }
 
 class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
+  final MapController _mapController = MapController();
   Position? position;
   StreamSubscription<Position>? gps;
   late final MotionSensorService sensor;
   late final AlertService alert;
   bool finished = false;
+
+  VehicleType selectedVehicle = VehicleType.car4;
+  List<RouteOption> routes = [];
+  int selectedRouteIndex = 0;
+  int currentStepIndex = 0;
+  bool loadingRoute = true;
+  String? routeError;
+  bool followGps = true;
+
   LatLng get current => position == null
       ? LatLng(widget.trip.originLat, widget.trip.originLng)
       : LatLng(position!.latitude, position!.longitude);
   LatLng get dest => LatLng(widget.trip.destLat, widget.trip.destLng);
+  RouteOption? get activeRoute =>
+      routes.isNotEmpty ? routes[selectedRouteIndex] : null;
+  NavigationStep? get activeStep {
+    final r = activeRoute;
+    if (r == null || r.steps.isEmpty) return null;
+    final idx = currentStepIndex.clamp(0, r.steps.length - 1);
+    return r.steps[idx];
+  }
+
   @override
   void initState() {
     super.initState();
@@ -202,6 +222,52 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
     );
     sensor.startTrip();
     initGps();
+    loadRoutes();
+  }
+
+  Future<void> loadRoutes() async {
+    if (mounted) {
+      setState(() {
+        loadingRoute = true;
+        routeError = null;
+      });
+    }
+    try {
+      final fetched = await RoutingService.fetchRoutes(
+        origin: current,
+        destination: dest,
+      );
+      if (!mounted) return;
+      setState(() {
+        routes = fetched;
+        selectedRouteIndex = 0;
+        currentStepIndex = 0;
+        loadingRoute = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        loadingRoute = false;
+        routeError = 'Không thể tải tuyến đường thực tế: $e';
+      });
+    }
+  }
+
+  void _updateCurrentStep(LatLng pos) {
+    final r = activeRoute;
+    if (r == null || r.steps.isEmpty) return;
+    if (currentStepIndex < r.steps.length - 1) {
+      final nextStep = r.steps[currentStepIndex + 1];
+      final distToNext = Geolocator.distanceBetween(
+        pos.latitude,
+        pos.longitude,
+        nextStep.location.latitude,
+        nextStep.location.longitude,
+      );
+      if (distToNext < 35) {
+        currentStepIndex += 1;
+      }
+    }
   }
 
   Future<void> initGps() async {
@@ -221,8 +287,82 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
             distanceFilter: 5,
           ),
         ).listen((p) {
-          if (mounted) setState(() => position = p);
+          if (!mounted) return;
+          final newPos = LatLng(p.latitude, p.longitude);
+          setState(() {
+            position = p;
+            _updateCurrentStep(newPos);
+          });
+          if (followGps) {
+            _mapController.move(newPos, _mapController.camera.zoom);
+          }
         });
+  }
+
+  void _showStepsSheet() {
+    final r = activeRoute;
+    if (r == null) return;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.cardBg,
+      builder: (_) => SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  const Icon(Icons.alt_route, color: AppTheme.cyan),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Chỉ dẫn chi tiết (${r.formattedDistance} · ${r.formattedDuration(selectedVehicle)})',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView.separated(
+                itemCount: r.steps.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (_, i) {
+                  final step = r.steps[i];
+                  final isCurrent = i == currentStepIndex;
+                  return ListTile(
+                    leading: Icon(
+                      step.icon,
+                      color: isCurrent ? AppTheme.cyan : AppTheme.textSecondary,
+                    ),
+                    title: Text(
+                      step.instruction,
+                      style: TextStyle(
+                        fontWeight:
+                            isCurrent ? FontWeight.bold : FontWeight.normal,
+                        color: isCurrent
+                            ? AppTheme.cyan
+                            : AppTheme.textPrimary,
+                      ),
+                    ),
+                    trailing: Text(
+                      step.distanceMeters >= 1000
+                          ? '${(step.distanceMeters / 1000).toStringAsFixed(1)} km'
+                          : '${step.distanceMeters.round()} m',
+                      style: const TextStyle(color: AppTheme.textSecondary),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> openSos() async {
@@ -270,135 +410,393 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
     super.dispose();
   }
 
+  Color _alertColor(MotionEventType type) {
+    switch (type) {
+      case MotionEventType.crash:
+        return AppTheme.dangerRed;
+      case MotionEventType.harshBrake:
+        return Colors.deepOrange;
+      case MotionEventType.sharpTurn:
+        return Colors.amber.shade800;
+    }
+  }
+
+  IconData _alertIcon(MotionEventType type) {
+    switch (type) {
+      case MotionEventType.crash:
+        return Icons.car_crash_rounded;
+      case MotionEventType.harshBrake:
+        return Icons.warning_amber_rounded;
+      case MotionEventType.sharpTurn:
+        return Icons.turn_sharp_right_rounded;
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.trip.tripCode)),
-    body: Column(
-      children: [
-        Expanded(
-          flex: 5,
-          child: Stack(
-            children: [
-              FlutterMap(
-                options: MapOptions(initialCenter: current, initialZoom: 13),
-                children: [
-                  TileLayer(
-                    urlTemplate:
-                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName:
-                        'com.drivertracker.driver_trip_tracker',
-                  ),
-                  PolylineLayer(
-                    polylines: [
-                      Polyline(
-                        points: [current, dest],
-                        strokeWidth: 4,
-                        color: AppTheme.cyan,
-                      ),
-                    ],
-                  ),
-                  MarkerLayer(
-                    markers: [
-                      Marker(
-                        point: current,
-                        width: 42,
-                        height: 42,
-                        child: const Icon(
-                          Icons.local_shipping,
-                          color: AppTheme.cyan,
-                          size: 36,
-                        ),
-                      ),
-                      Marker(
-                        point: dest,
-                        width: 40,
-                        height: 40,
-                        child: const Icon(
-                          Icons.location_on,
-                          color: AppTheme.dangerRed,
-                          size: 36,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              Positioned(
-                top: 12,
-                left: 12,
-                right: 12,
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Text(
-                      '${widget.trip.destName} · ${(Geolocator.distanceBetween(current.latitude, current.longitude, dest.latitude, dest.longitude) / 1000).toStringAsFixed(1)} km · ${position == null ? 0 : (position!.speed * 3.6).toStringAsFixed(0)} km/h',
-                    ),
-                  ),
-                ),
-              ),
-            ],
+  Widget build(BuildContext context) {
+    final step = activeStep;
+    final route = activeRoute;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.trip.tripCode),
+        actions: [
+          IconButton(
+            tooltip: 'Tìm lại tuyến đường từ vị trí hiện tại',
+            onPressed: loadRoutes,
+            icon: const Icon(Icons.refresh),
           ),
-        ),
-        Expanded(
-          flex: 4,
-          child: ListenableBuilder(
-            listenable: sensor,
-            builder: (context, _) {
-              return Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
+          IconButton(
+            tooltip: 'Danh sách chỉ dẫn từng bước',
+            onPressed: route == null ? null : _showStepsSheet,
+            icon: const Icon(Icons.list_alt_rounded),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          // Vehicle type selector
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+            child: SegmentedButton<VehicleType>(
+              showSelectedIcon: false,
+              segments: VehicleType.values
+                  .map(
+                    (v) => ButtonSegment<VehicleType>(
+                      value: v,
+                      icon: Icon(v.icon, size: 18),
+                      label: Text(v.label, style: const TextStyle(fontSize: 12)),
+                    ),
+                  )
+                  .toList(),
+              selected: {selectedVehicle},
+              onSelectionChanged: (s) =>
+                  setState(() => selectedVehicle = s.first),
+            ),
+          ),
+          // Alternative routes selector
+          if (routes.isNotEmpty)
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                scrollDirection: Axis.horizontal,
+                itemCount: routes.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (_, i) {
+                  final r = routes[i];
+                  final selected = i == selectedRouteIndex;
+                  final label = i == 0 ? 'Nhanh nhất' : 'Tuyến ${i + 1}';
+                  return ChoiceChip(
+                    selected: selected,
+                    label: Text(
+                      '$label · ${r.formattedDuration(selectedVehicle)} · ${r.formattedDistance}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    onSelected: (_) => setState(() {
+                      selectedRouteIndex = i;
+                      currentStepIndex = 0;
+                    }),
+                  );
+                },
+              ),
+            ),
+          Expanded(
+            flex: 5,
+            child: Stack(
+              children: [
+                FlutterMap(
+                  mapController: _mapController,
+                  options: MapOptions(
+                    initialCenter: current,
+                    initialZoom: 14,
+                    onPositionChanged: (_, hasGesture) {
+                      if (hasGesture && followGps) {
+                        setState(() => followGps = false);
+                      }
+                    },
+                  ),
                   children: [
-                    if (sensor.lastEventMessage != null)
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(8),
-                        color: AppTheme.dangerRed,
-                        child: Text(
-                          sensor.lastEventMessage!,
-                          style: const TextStyle(color: Colors.white),
-                        ),
-                      ),
-                    Row(
-                      children: [
-                        _metric(
-                          'Gia tốc',
-                          '${sensor.currentAccMagnitude.toStringAsFixed(1)} m/s²',
-                        ),
-                        _metric(
-                          'Góc xoay',
-                          '${sensor.currentGyroMagnitude.toStringAsFixed(1)} rad/s',
-                        ),
+                    TileLayer(
+                      urlTemplate:
+                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName:
+                          'com.drivertracker.driver_trip_tracker',
+                    ),
+                    PolylineLayer(
+                      polylines: [
+                        for (var i = 0; i < routes.length; i++)
+                          if (i != selectedRouteIndex)
+                            Polyline(
+                              points: routes[i].polyline,
+                              strokeWidth: 4,
+                              color: Colors.grey.withValues(alpha: 0.6),
+                            ),
+                        if (route != null)
+                          Polyline(
+                            points: route.polyline,
+                            strokeWidth: 5,
+                            color: AppTheme.cyan,
+                          ),
                       ],
                     ),
-                    Row(
-                      children: [
-                        _metric('Điểm an toàn', '${sensor.safetyScore}/100'),
-                        _metric(
-                          'Phanh / Cua',
-                          '${sensor.harshBrakeCount} / ${sensor.sharpTurnCount}',
+                    MarkerLayer(
+                      markers: [
+                        Marker(
+                          point: current,
+                          width: 44,
+                          height: 44,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: AppTheme.cardBg,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: AppTheme.cyan,
+                                width: 2.5,
+                              ),
+                            ),
+                            child: Icon(
+                              selectedVehicle.icon,
+                              color: AppTheme.cyan,
+                              size: 24,
+                            ),
+                          ),
+                        ),
+                        Marker(
+                          point: dest,
+                          width: 40,
+                          height: 40,
+                          child: const Icon(
+                            Icons.location_on,
+                            color: AppTheme.dangerRed,
+                            size: 38,
+                          ),
                         ),
                       ],
-                    ),
-                    const Spacer(),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: finish,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppTheme.dangerRed,
-                        ),
-                        child: const Text('HOÀN THÀNH CHUYẾN ĐI'),
-                      ),
                     ),
                   ],
                 ),
-              );
-            },
+                // Turn-by-turn navigation banner (Google Maps style)
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  right: 10,
+                  child: GestureDetector(
+                    onTap: route == null ? null : _showStepsSheet,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0F5132),
+                        borderRadius: BorderRadius.circular(14),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Colors.black45,
+                            blurRadius: 8,
+                            offset: Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: loadingRoute
+                          ? const Row(
+                              children: [
+                                SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                SizedBox(width: 12),
+                                Text(
+                                  'Đang tính tuyến đường thực tế...',
+                                  style: TextStyle(color: Colors.white),
+                                ),
+                              ],
+                            )
+                          : routeError != null
+                          ? Row(
+                              children: [
+                                const Icon(
+                                  Icons.error_outline,
+                                  color: Colors.amber,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    routeError!,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Row(
+                              children: [
+                                Icon(
+                                  step?.icon ?? Icons.navigation_rounded,
+                                  color: Colors.white,
+                                  size: 32,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        step?.instruction ??
+                                            'Đi theo tuyến đường đến ${widget.trip.destName}',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14,
+                                        ),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${route?.formattedDistance ?? ''} · ${route?.formattedDuration(selectedVehicle) ?? ''} · ${position == null ? 0 : (position!.speed * 3.6).toStringAsFixed(0)} km/h',
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Icon(
+                                  Icons.chevron_right,
+                                  color: Colors.white70,
+                                ),
+                              ],
+                            ),
+                    ),
+                  ),
+                ),
+                // Recenter GPS button
+                Positioned(
+                  bottom: 12,
+                  right: 12,
+                  child: FloatingActionButton.small(
+                    heroTag: 'recenter_gps',
+                    backgroundColor: AppTheme.cardBg,
+                    onPressed: () {
+                      setState(() => followGps = true);
+                      _mapController.move(current, 15);
+                    },
+                    child: Icon(
+                      Icons.my_location,
+                      color: followGps ? AppTheme.cyan : AppTheme.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+          Expanded(
+            flex: 4,
+            child: ListenableBuilder(
+              listenable: sensor,
+              builder: (context, _) {
+                final alerts = sensor.activeAlerts;
+                return Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    children: [
+                      if (alerts.isNotEmpty)
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 92),
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: alerts.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 6),
+                            itemBuilder: (_, i) {
+                              final item = alerts[i];
+                              return Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _alertColor(item.type),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      _alertIcon(item.type),
+                                      color: Colors.white,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        '[${item.type.label}] ${item.message}',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 12.5,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          _metric(
+                            'Gia tốc',
+                            '${sensor.currentAccMagnitude.toStringAsFixed(1)} m/s²',
+                          ),
+                          _metric(
+                            'Góc xoay',
+                            '${sensor.currentGyroMagnitude.toStringAsFixed(1)} rad/s',
+                          ),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          _metric('Điểm an toàn', '${sensor.safetyScore}/100'),
+                          _metric(
+                            'Phanh / Cua / Va chạm',
+                            '${sensor.harshBrakeCount} / ${sensor.sharpTurnCount} / ${sensor.crashCount}',
+                          ),
+                        ],
+                      ),
+                      const Spacer(),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: finish,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.dangerRed,
+                          ),
+                          child: const Text('HOÀN THÀNH CHUYẾN ĐI'),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
   Widget _metric(String l, String v) => Expanded(
     child: Card(
       child: Padding(

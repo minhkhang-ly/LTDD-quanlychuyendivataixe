@@ -9,7 +9,27 @@ import '../models/sensor_settings.dart';
 import '../models/trip_record.dart';
 import 'alert_service.dart';
 
-enum MotionEventType { crash, harshBrake, sharpTurn }
+enum MotionEventType {
+  crash(3, 'VA CHẠM MẠNH'),
+  harshBrake(2, 'PHANH GẤP'),
+  sharpTurn(1, 'CUA GẮT');
+
+  const MotionEventType(this.priority, this.label);
+  final int priority;
+  final String label;
+}
+
+class MotionAlertItem {
+  const MotionAlertItem({
+    required this.type,
+    required this.message,
+    required this.timestamp,
+  });
+
+  final MotionEventType type;
+  final String message;
+  final DateTime timestamp;
+}
 
 class MotionSensorService extends ChangeNotifier {
   MotionSensorService({
@@ -23,6 +43,7 @@ class MotionSensorService extends ChangeNotifier {
   static const Duration eventDebounce = Duration(milliseconds: 2500);
   static const Duration sustainedBrakeDuration = Duration(milliseconds: 200);
   static const Duration sustainedTurnDuration = Duration(milliseconds: 250);
+  static const Duration alertDisplayDuration = Duration(seconds: 6);
   static const double _lowPassAlpha = 0.3;
 
   final AlertService alertService;
@@ -77,6 +98,9 @@ class MotionSensorService extends ChangeNotifier {
 
   MotionEventType? _lastEventType;
   MotionEventType? get lastEventType => _lastEventType;
+
+  final List<MotionAlertItem> _activeAlerts = [];
+  List<MotionAlertItem> get activeAlerts => List<MotionAlertItem>.unmodifiable(_activeAlerts);
 
   final List<double> _accHistory = List<double>.filled(
     maxHistoryPoints,
@@ -137,6 +161,7 @@ class MotionSensorService extends ChangeNotifier {
     _turnExceedStart = null;
     _lastEventMessage = null;
     _lastEventType = null;
+    _activeAlerts.clear();
     _lastCrashTime = null;
     _lastHarshBrakeTime = null;
     _lastSharpTurnTime = null;
@@ -152,6 +177,7 @@ class MotionSensorService extends ChangeNotifier {
     _tripTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!_isTracking) return;
       _elapsedSeconds += 1;
+      _pruneExpiredAlerts(DateTime.now());
       _pushChartPoint(_currentAccMagnitude, _currentGyroMagnitude);
       notifyListeners();
     });
@@ -281,6 +307,7 @@ class MotionSensorService extends ChangeNotifier {
             _lastEventType = MotionEventType.crash;
             _lastEventMessage =
                 'Phát hiện va chạm mạnh (${effectiveCrashAcc.toStringAsFixed(1)} m/s²) -20đ';
+            _upsertAlert(MotionEventType.crash, _lastEventMessage!, now);
             changed = true;
             if (enableSosAuto) {
               _isSosActive = true;
@@ -300,6 +327,7 @@ class MotionSensorService extends ChangeNotifier {
             _lastEventType = MotionEventType.harshBrake;
             _lastEventMessage =
                 'Phanh gấp (${accMagnitude.toStringAsFixed(1)} m/s²) -5đ';
+            _upsertAlert(MotionEventType.harshBrake, _lastEventMessage!, now);
             changed = true;
             unawaited(alertService.alertHarshBrake());
           }
@@ -324,6 +352,7 @@ class MotionSensorService extends ChangeNotifier {
             _lastEventType = MotionEventType.sharpTurn;
             _lastEventMessage =
                 'Cua gắt (${gyroMagnitude.toStringAsFixed(1)} rad/s) -3đ';
+            _upsertAlert(MotionEventType.sharpTurn, _lastEventMessage!, now);
             changed = true;
             unawaited(alertService.alertSharpTurn());
           }
@@ -341,6 +370,23 @@ class MotionSensorService extends ChangeNotifier {
     if (changed) {
       notifyListeners();
     }
+  }
+
+  void _upsertAlert(MotionEventType type, String message, DateTime now) {
+    _activeAlerts.removeWhere((a) => a.type == type);
+    _activeAlerts.add(
+      MotionAlertItem(type: type, message: message, timestamp: now),
+    );
+    _activeAlerts.sort((a, b) {
+      final p = b.type.priority.compareTo(a.type.priority);
+      return p != 0 ? p : b.timestamp.compareTo(a.timestamp);
+    });
+  }
+
+  void _pruneExpiredAlerts(DateTime now) {
+    _activeAlerts.removeWhere(
+      (a) => now.difference(a.timestamp) >= alertDisplayDuration,
+    );
   }
 
   bool _canTrigger(DateTime? lastTime, DateTime now) {
