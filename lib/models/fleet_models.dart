@@ -85,6 +85,7 @@ class ScheduledTrip {
     this.endTime,
     this.harshBrakeCount = 0,
     this.sharpTurnCount = 0,
+    this.crashCount = 0,
     this.safetyScore = 100,
     this.driverName = '',
     this.driverEmail = '',
@@ -94,7 +95,7 @@ class ScheduledTrip {
   final double originLat, originLng, destLat, destLng;
   final DateTime scheduledStartTime;
   final DateTime? actualStartTime, endTime;
-  final int harshBrakeCount, sharpTurnCount, safetyScore;
+  final int harshBrakeCount, sharpTurnCount, crashCount, safetyScore;
   factory ScheduledTrip.fromMap(Map<String, Object?> r) => ScheduledTrip(
     id: r['id'] as int,
     tripCode: r['trip_code'] as String,
@@ -115,6 +116,7 @@ class ScheduledTrip {
     status: r['status'] as String,
     harshBrakeCount: r['harsh_brake_count'] as int,
     sharpTurnCount: r['sharp_turn_count'] as int,
+    crashCount: r['crash_count'] as int? ?? 0,
     safetyScore: r['safety_score'] as int,
     driverName: r['driver_name'] as String? ?? '',
     driverEmail: r['driver_email'] as String? ?? '',

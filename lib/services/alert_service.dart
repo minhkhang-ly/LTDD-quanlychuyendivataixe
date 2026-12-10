@@ -3,9 +3,10 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:vibration/vibration.dart';
 
 class AlertService {
-  AlertService({this.enableHardware = true});
+  AlertService({this.enableHardware = true, this.enableVoiceAlert = true});
 
   final bool enableHardware;
+  bool enableVoiceAlert;
   final FlutterTts _tts = FlutterTts();
   bool _initialized = false;
 
@@ -63,7 +64,7 @@ class AlertService {
   }
 
   Future<void> _speak(String message) async {
-    if (!enableHardware) return;
+    if (!enableHardware || !enableVoiceAlert) return;
     try {
       await init();
       await _tts.stop();

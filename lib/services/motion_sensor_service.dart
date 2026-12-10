@@ -15,14 +15,18 @@ class MotionSensorService extends ChangeNotifier {
   MotionSensorService({
     required this.alertService,
     SensorSettings initialSettings = SensorSettings.defaults,
+    this.enableSosAuto = true,
     this.onCrashDetected,
   }) : _settings = initialSettings;
 
   static const int maxHistoryPoints = 50;
   static const Duration eventDebounce = Duration(milliseconds: 2500);
-  static const Duration chartSampleInterval = Duration(milliseconds: 100);
+  static const Duration sustainedBrakeDuration = Duration(milliseconds: 200);
+  static const Duration sustainedTurnDuration = Duration(milliseconds: 250);
+  static const double _lowPassAlpha = 0.3;
 
   final AlertService alertService;
+  bool enableSosAuto;
   VoidCallback? onCrashDetected;
 
   SensorSettings _settings;
@@ -56,6 +60,18 @@ class MotionSensorService extends ChangeNotifier {
   double _currentGyroMagnitude = 0.0;
   double get currentGyroMagnitude => _currentGyroMagnitude;
 
+  // Low-pass filtered sensor components
+  double _filteredAccX = 0.0;
+  double _filteredAccY = 0.0;
+  double _filteredAccZ = 0.0;
+  double _filteredGyroX = 0.0;
+  double _filteredGyroY = 0.0;
+  double _filteredGyroZ = 0.0;
+
+  // Sustained threshold start timestamps for noise rejection
+  DateTime? _brakeExceedStart;
+  DateTime? _turnExceedStart;
+
   String? _lastEventMessage;
   String? get lastEventMessage => _lastEventMessage;
 
@@ -79,7 +95,6 @@ class MotionSensorService extends ChangeNotifier {
   StreamSubscription<UserAccelerometerEvent>? _accSubscription;
   StreamSubscription<GyroscopeEvent>? _gyroSubscription;
   Timer? _tripTimer;
-  Timer? _chartTimer;
 
   DateTime? _lastCrashTime;
   DateTime? _lastHarshBrakeTime;
@@ -112,6 +127,14 @@ class MotionSensorService extends ChangeNotifier {
     _crashCount = 0;
     _currentAccMagnitude = 0.0;
     _currentGyroMagnitude = 0.0;
+    _filteredAccX = 0.0;
+    _filteredAccY = 0.0;
+    _filteredAccZ = 0.0;
+    _filteredGyroX = 0.0;
+    _filteredGyroY = 0.0;
+    _filteredGyroZ = 0.0;
+    _brakeExceedStart = null;
+    _turnExceedStart = null;
     _lastEventMessage = null;
     _lastEventType = null;
     _lastCrashTime = null;
@@ -129,12 +152,6 @@ class MotionSensorService extends ChangeNotifier {
     _tripTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!_isTracking) return;
       _elapsedSeconds += 1;
-      notifyListeners();
-    });
-
-    _chartTimer?.cancel();
-    _chartTimer = Timer.periodic(chartSampleInterval, (_) {
-      if (!_isTracking) return;
       _pushChartPoint(_currentAccMagnitude, _currentGyroMagnitude);
       notifyListeners();
     });
@@ -145,10 +162,29 @@ class MotionSensorService extends ChangeNotifier {
           samplingPeriod: SensorInterval.gameInterval,
         ).listen(
           (event) {
-            final mag = sqrt(
-              event.x * event.x + event.y * event.y + event.z * event.z,
+            _filteredAccX =
+                _filteredAccX + _lowPassAlpha * (event.x - _filteredAccX);
+            _filteredAccY =
+                _filteredAccY + _lowPassAlpha * (event.y - _filteredAccY);
+            _filteredAccZ =
+                _filteredAccZ + _lowPassAlpha * (event.z - _filteredAccZ);
+
+            // Total 3D acceleration for crash detection
+            final totalAcc = sqrt(
+              _filteredAccX * _filteredAccX +
+                  _filteredAccY * _filteredAccY +
+                  _filteredAccZ * _filteredAccZ,
             );
-            processSensorSample(accMagnitude: mag);
+            // Horizontal (X-Y plane) acceleration for harsh braking, ignoring vertical Z bumps
+            final horizontalAcc = sqrt(
+              _filteredAccX * _filteredAccX + _filteredAccY * _filteredAccY,
+            );
+
+            processSensorSample(
+              accMagnitude: horizontalAcc,
+              crashAccMagnitude: totalAcc,
+              requireSustained: true,
+            );
           },
           onError: (Object error) {
             debugPrint('Accelerometer stream error: $error');
@@ -160,10 +196,22 @@ class MotionSensorService extends ChangeNotifier {
         gyroscopeEventStream(samplingPeriod: SensorInterval.gameInterval)
             .listen(
               (event) {
-                final mag = sqrt(
-                  event.x * event.x + event.y * event.y + event.z * event.z,
+                _filteredGyroX =
+                    _filteredGyroX + _lowPassAlpha * (event.x - _filteredGyroX);
+                _filteredGyroY =
+                    _filteredGyroY + _lowPassAlpha * (event.y - _filteredGyroY);
+                _filteredGyroZ =
+                    _filteredGyroZ + _lowPassAlpha * (event.z - _filteredGyroZ);
+
+                // Dominant yaw/turning axis (Y when upright on dash, Z when flat)
+                final turnRate = max(
+                  _filteredGyroY.abs(),
+                  _filteredGyroZ.abs(),
                 );
-                processSensorSample(gyroMagnitude: mag);
+                processSensorSample(
+                  gyroMagnitude: turnRate,
+                  requireSustained: true,
+                );
               },
               onError: (Object error) {
                 debugPrint('Gyroscope stream error: $error');
@@ -201,17 +249,6 @@ class MotionSensorService extends ChangeNotifier {
     return record;
   }
 
-  void triggerSimulatedCrash() {
-    if (_isSosActive) return;
-    _crashCount += 1;
-    _isSosActive = true;
-    _lastEventType = MotionEventType.crash;
-    _lastEventMessage = 'Phát hiện va chạm mạnh! Đang kích hoạt SOS...';
-    _lastCrashTime = DateTime.now();
-    notifyListeners();
-    onCrashDetected?.call();
-  }
-
   void onSosClosed() {
     _isSosActive = false;
     notifyListeners();
@@ -220,31 +257,44 @@ class MotionSensorService extends ChangeNotifier {
   @visibleForTesting
   void processSensorSample({
     double? accMagnitude,
+    double? crashAccMagnitude,
     double? gyroMagnitude,
     DateTime? timestamp,
     bool pushHistoryImmediately = false,
+    bool requireSustained = false,
   }) {
     final now = timestamp ?? DateTime.now();
     var changed = false;
 
+    final effectiveCrashAcc = crashAccMagnitude ?? accMagnitude;
+
     if (accMagnitude != null) {
       _currentAccMagnitude = accMagnitude;
       if (_isTracking || pushHistoryImmediately) {
-        if (accMagnitude > _settings.crashThreshold) {
+        if (effectiveCrashAcc != null &&
+            effectiveCrashAcc > _settings.crashThreshold) {
+          _brakeExceedStart = null;
           if (_canTrigger(_lastCrashTime, now) && !_isSosActive) {
             _lastCrashTime = now;
             _crashCount += 1;
-            _isSosActive = true;
+            _safetyScore = max(0, _safetyScore - 20);
             _lastEventType = MotionEventType.crash;
             _lastEventMessage =
-                'Phát hiện va chạm mạnh (${accMagnitude.toStringAsFixed(1)} m/s²)';
+                'Phát hiện va chạm mạnh (${effectiveCrashAcc.toStringAsFixed(1)} m/s²) -20đ';
             changed = true;
-            onCrashDetected?.call();
+            if (enableSosAuto) {
+              _isSosActive = true;
+              onCrashDetected?.call();
+            }
           }
         } else if (accMagnitude > _settings.harshBrakeThreshold &&
             accMagnitude <= _settings.crashThreshold) {
-          if (_canTrigger(_lastHarshBrakeTime, now)) {
+          _brakeExceedStart ??= now;
+          final sustained = !requireSustained ||
+              now.difference(_brakeExceedStart!) >= sustainedBrakeDuration;
+          if (sustained && _canTrigger(_lastHarshBrakeTime, now)) {
             _lastHarshBrakeTime = now;
+            _brakeExceedStart = null;
             _harshBrakeCount += 1;
             _safetyScore = max(0, _safetyScore - 5);
             _lastEventType = MotionEventType.harshBrake;
@@ -253,6 +303,8 @@ class MotionSensorService extends ChangeNotifier {
             changed = true;
             unawaited(alertService.alertHarshBrake());
           }
+        } else {
+          _brakeExceedStart = null;
         }
       }
     }
@@ -261,8 +313,12 @@ class MotionSensorService extends ChangeNotifier {
       _currentGyroMagnitude = gyroMagnitude;
       if (_isTracking || pushHistoryImmediately) {
         if (gyroMagnitude > _settings.sharpTurnThreshold) {
-          if (_canTrigger(_lastSharpTurnTime, now)) {
+          _turnExceedStart ??= now;
+          final sustained = !requireSustained ||
+              now.difference(_turnExceedStart!) >= sustainedTurnDuration;
+          if (sustained && _canTrigger(_lastSharpTurnTime, now)) {
             _lastSharpTurnTime = now;
+            _turnExceedStart = null;
             _sharpTurnCount += 1;
             _safetyScore = max(0, _safetyScore - 3);
             _lastEventType = MotionEventType.sharpTurn;
@@ -271,6 +327,8 @@ class MotionSensorService extends ChangeNotifier {
             changed = true;
             unawaited(alertService.alertSharpTurn());
           }
+        } else {
+          _turnExceedStart = null;
         }
       }
     }
@@ -305,8 +363,6 @@ class MotionSensorService extends ChangeNotifier {
   void _stopStreams() {
     _tripTimer?.cancel();
     _tripTimer = null;
-    _chartTimer?.cancel();
-    _chartTimer = null;
     _accSubscription?.cancel();
     _accSubscription = null;
     _gyroSubscription?.cancel();

@@ -13,7 +13,7 @@ class DatabaseService {
     final path = join(await getDatabasesPath(), 'fleet_motion.db');
     return openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: (db, _) async {
         await db.execute(
           'CREATE TABLE users(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT UNIQUE,password TEXT,name TEXT,role TEXT,license_plate TEXT,phone TEXT)',
@@ -22,7 +22,7 @@ class DatabaseService {
           'CREATE TABLE sensor_configs(driver_id INTEGER PRIMARY KEY,harsh_brake_threshold REAL,sharp_turn_threshold REAL,crash_threshold REAL,enable_voice_alert INTEGER,enable_sos_auto INTEGER)',
         );
         await db.execute(
-          'CREATE TABLE scheduled_trips(id INTEGER PRIMARY KEY AUTOINCREMENT,trip_code TEXT,driver_id INTEGER,origin_name TEXT,origin_lat REAL,origin_lng REAL,dest_name TEXT,dest_lat REAL,dest_lng REAL,scheduled_start_time TEXT,actual_start_time TEXT,end_time TEXT,status TEXT,harsh_brake_count INTEGER DEFAULT 0,sharp_turn_count INTEGER DEFAULT 0,safety_score INTEGER DEFAULT 100)',
+          'CREATE TABLE scheduled_trips(id INTEGER PRIMARY KEY AUTOINCREMENT,trip_code TEXT,driver_id INTEGER,origin_name TEXT,origin_lat REAL,origin_lng REAL,dest_name TEXT,dest_lat REAL,dest_lng REAL,scheduled_start_time TEXT,actual_start_time TEXT,end_time TEXT,status TEXT,harsh_brake_count INTEGER DEFAULT 0,sharp_turn_count INTEGER DEFAULT 0,crash_count INTEGER DEFAULT 0,safety_score INTEGER DEFAULT 100)',
         );
         await db.insert('users', {
           'email': 'admin@fleet.vn',
@@ -158,6 +158,11 @@ class DatabaseService {
             });
           }
         }
+        if (oldVersion < 3) {
+          await db.execute(
+            'ALTER TABLE scheduled_trips ADD COLUMN crash_count INTEGER DEFAULT 0',
+          );
+        }
       },
     );
   }
@@ -222,16 +227,11 @@ class DatabaseService {
     where: 'id=?',
     whereArgs: [id],
   );
-  Future<void> simulateReady(int id) async => (await database).update(
-    'scheduled_trips',
-    {'scheduled_start_time': DateTime.now().toIso8601String()},
-    where: 'id=?',
-    whereArgs: [id],
-  );
   Future<void> finishTrip(
     int id, {
     required int brakes,
     required int turns,
+    required int crashes,
     required int score,
   }) async => (await database).update(
     'scheduled_trips',
@@ -240,6 +240,7 @@ class DatabaseService {
       'end_time': DateTime.now().toIso8601String(),
       'harsh_brake_count': brakes,
       'sharp_turn_count': turns,
+      'crash_count': crashes,
       'safety_score': score,
     },
     where: 'id=?',

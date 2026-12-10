@@ -30,20 +30,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     appBar: AppBar(
       title: Text(tab == 0 ? 'Lịch trình được giao' : 'Lịch sử chuyến đi'),
       actions: [
-        if (tab == 0)
-          TextButton(
-            onPressed: () async {
-              final ts = await DatabaseService.instance.trips(
-                driverId: widget.currentUser.id,
-              );
-              final pending = ts.where((t) => t.status == 'SCHEDULED').toList();
-              if (pending.isNotEmpty) {
-                await DatabaseService.instance.simulateReady(pending.first.id);
-                setState(() {});
-              }
-            },
-            child: const Text('Giả lập đến giờ'),
-          ),
         IconButton(onPressed: logout, icon: const Icon(Icons.logout)),
       ],
     ),
@@ -194,7 +180,7 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
   Position? position;
   StreamSubscription<Position>? gps;
   late final MotionSensorService sensor;
-  final alert = AlertService();
+  late final AlertService alert;
   bool finished = false;
   LatLng get current => position == null
       ? LatLng(widget.trip.originLat, widget.trip.originLng)
@@ -203,6 +189,7 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
   @override
   void initState() {
     super.initState();
+    alert = AlertService(enableVoiceAlert: widget.config.enableVoiceAlert);
     sensor = MotionSensorService(
       alertService: alert,
       initialSettings: SensorSettings(
@@ -210,6 +197,7 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
         sharpTurnThreshold: widget.config.sharpTurnThreshold,
         crashThreshold: widget.config.crashThreshold,
       ),
+      enableSosAuto: widget.config.enableSosAuto,
       onCrashDetected: openSos,
     );
     sensor.startTrip();
@@ -266,14 +254,17 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
       widget.trip.id,
       brakes: record.harshBrakeCount,
       turns: record.sharpTurnCount,
+      crashes: record.crashCount,
       score: record.safetyScore,
     );
+    await alert.stopAll();
     await gps?.cancel();
     if (mounted) Navigator.pop(context);
   }
 
   @override
   void dispose() {
+    unawaited(alert.stopAll());
     gps?.cancel();
     sensor.dispose();
     super.dispose();
@@ -453,7 +444,7 @@ class _HistoryState extends State<_History> {
             child: ListTile(
               title: Text(t.tripCode),
               subtitle: Text(
-                '${t.originName} → ${t.destName}\nPhanh ${t.harshBrakeCount} · Cua ${t.sharpTurnCount}',
+                '${t.originName} → ${t.destName}\nPhanh ${t.harshBrakeCount} · Cua ${t.sharpTurnCount} · Va chạm ${t.crashCount}',
               ),
               isThreeLine: true,
               trailing: Text('${t.safetyScore}/100'),

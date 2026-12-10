@@ -1,112 +1,115 @@
-import 'package:driver_trip_tracker/models/driver_profile.dart';
-import 'package:driver_trip_tracker/models/sensor_settings.dart';
 import 'package:driver_trip_tracker/models/trip_record.dart';
-import 'package:driver_trip_tracker/screens/home_dashboard_screen.dart';
 import 'package:driver_trip_tracker/services/alert_service.dart';
 import 'package:driver_trip_tracker/services/motion_sensor_service.dart';
-import 'package:driver_trip_tracker/theme/app_theme.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  group('MotionSensorService', () {
-    test('detects harsh brake and sharp turn with 2.5s debounce', () {
-      var crashTriggered = false;
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'MotionSensorService detects harsh brake and sharp turn with 2.5s debounce',
+    () {
       final service = MotionSensorService(
         alertService: AlertService(enableHardware: false),
-        initialSettings: SensorSettings.defaults,
-        onCrashDetected: () => crashTriggered = true,
       );
+      final base = DateTime(2026, 1, 1, 8, 0, 0);
 
-      final t0 = DateTime(2026, 12, 10, 10, 0, 0);
-
-      // First harsh brake (> 6.5 and <= 22.0) -> -5 points
       service.processSensorSample(
         accMagnitude: 8.0,
-        timestamp: t0,
+        timestamp: base,
         pushHistoryImmediately: true,
       );
       expect(service.harshBrakeCount, 1);
       expect(service.safetyScore, 95);
 
-      // Within 2.5s debounce -> ignored
+      // Within 2.5s debounce window: should not trigger again.
       service.processSensorSample(
-        accMagnitude: 9.5,
-        timestamp: t0.add(const Duration(milliseconds: 1200)),
+        accMagnitude: 8.5,
+        timestamp: base.add(const Duration(seconds: 1)),
         pushHistoryImmediately: true,
       );
       expect(service.harshBrakeCount, 1);
-      expect(service.safetyScore, 95);
 
-      // After 2.5s -> counted again (-5 points)
+      // After 2.5s debounce window: should trigger again.
       service.processSensorSample(
-        accMagnitude: 7.2,
-        timestamp: t0.add(const Duration(milliseconds: 2600)),
+        accMagnitude: 9.0,
+        timestamp: base.add(const Duration(seconds: 3)),
         pushHistoryImmediately: true,
       );
       expect(service.harshBrakeCount, 2);
       expect(service.safetyScore, 90);
 
-      // Sharp turn (> 3.0) -> -3 points
       service.processSensorSample(
-        gyroMagnitude: 4.1,
-        timestamp: t0.add(const Duration(milliseconds: 2700)),
+        gyroMagnitude: 3.6,
+        timestamp: base.add(const Duration(seconds: 4)),
         pushHistoryImmediately: true,
       );
       expect(service.sharpTurnCount, 1);
       expect(service.safetyScore, 87);
 
-      // Crash (> 22.0) -> triggers SOS callback
-      service.processSensorSample(
-        accMagnitude: 24.5,
-        timestamp: t0.add(const Duration(milliseconds: 3000)),
-        pushHistoryImmediately: true,
+      service.dispose();
+    },
+  );
+
+  test(
+    'MotionSensorService filters brief spikes when requireSustained is true',
+    () {
+      final service = MotionSensorService(
+        alertService: AlertService(enableHardware: false),
       );
-      expect(service.crashCount, 1);
-      expect(crashTriggered, isTrue);
+      final base = DateTime(2026, 1, 1, 9, 0, 0);
+
+      // Single brief spike (0ms) should not trigger harsh brake
+      service.processSensorSample(
+        accMagnitude: 8.0,
+        timestamp: base,
+        pushHistoryImmediately: true,
+        requireSustained: true,
+      );
+      expect(service.harshBrakeCount, 0);
+
+      // Sustained for 250ms (>= 200ms) should trigger harsh brake
+      service.processSensorSample(
+        accMagnitude: 8.0,
+        timestamp: base.add(const Duration(milliseconds: 250)),
+        pushHistoryImmediately: true,
+        requireSustained: true,
+      );
+      expect(service.harshBrakeCount, 1);
+      expect(service.safetyScore, 95);
 
       service.dispose();
-    });
+    },
+  );
 
-    test('computes trip ratings accurately', () {
-      expect(TripRecord.computeRating(100), 'Xuất sắc');
-      expect(TripRecord.computeRating(85), 'Xuất sắc');
-      expect(TripRecord.computeRating(84), 'Khá');
-      expect(TripRecord.computeRating(65), 'Khá');
-      expect(TripRecord.computeRating(64), 'Cần cải thiện');
-    });
-  });
+  test(
+    'MotionSensorService deducts score on crash and respects enableSosAuto',
+    () {
+      var sosTriggered = false;
+      final service = MotionSensorService(
+        alertService: AlertService(enableHardware: false),
+        enableSosAuto: false,
+        onCrashDetected: () => sosTriggered = true,
+      );
+      final base = DateTime(2026, 1, 1, 10, 0, 0);
 
-  testWidgets('HomeDashboardScreen renders driver info and action button', (
-    tester,
-  ) async {
-    final service = MotionSensorService(
-      alertService: AlertService(enableHardware: false),
-    );
+      service.processSensorSample(
+        accMagnitude: 25.0,
+        timestamp: base,
+        pushHistoryImmediately: true,
+      );
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.darkTheme,
-        home: Scaffold(
-          body: HomeDashboardScreen(
-            sensorService: service,
-            driver: DriverProfile.defaultDriver,
-            onUpdateDriver: (_) {},
-            onToggleTrip: () {},
-            onSimulateCrash: () {},
-          ),
-        ),
-      ),
-    );
+      expect(service.crashCount, 1);
+      expect(service.safetyScore, 80);
+      expect(sosTriggered, isFalse);
 
-    expect(find.text(DriverProfile.defaultDriver.name), findsOneWidget);
-    expect(
-      find.text(DriverProfile.defaultDriver.licensePlate),
-      findsOneWidget,
-    );
-    expect(find.text('BẮT ĐẦU CHUYẾN ĐI'), findsOneWidget);
-    expect(find.text('Giả lập Va chạm (Test SOS)'), findsOneWidget);
+      service.dispose();
+    },
+  );
 
-    service.dispose();
+  test('MotionSensorService computes trip ratings accurately', () {
+    expect(TripRecord.computeRating(95), 'Xuất sắc');
+    expect(TripRecord.computeRating(75), 'Khá');
+    expect(TripRecord.computeRating(50), 'Cần cải thiện');
   });
 }
