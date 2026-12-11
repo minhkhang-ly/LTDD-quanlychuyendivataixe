@@ -6,6 +6,7 @@ class FleetUser {
     required this.role,
     this.licensePlate = '',
     this.phone = '',
+    this.biometricEnabled = false,
   });
   final int id;
   final String email;
@@ -13,6 +14,7 @@ class FleetUser {
   final String role;
   final String licensePlate;
   final String phone;
+  final bool biometricEnabled;
   bool get isAdmin => role == 'ADMIN';
   factory FleetUser.fromMap(Map<String, Object?> row) => FleetUser(
     id: row['id'] as int,
@@ -21,6 +23,22 @@ class FleetUser {
     role: row['role'] as String,
     licensePlate: row['license_plate'] as String? ?? '',
     phone: row['phone'] as String? ?? '',
+    biometricEnabled: (row['biometric_enabled'] as int? ?? 0) == 1,
+  );
+  FleetUser copyWith({
+    String? email,
+    String? name,
+    String? licensePlate,
+    String? phone,
+    bool? biometricEnabled,
+  }) => FleetUser(
+    id: id,
+    email: email ?? this.email,
+    name: name ?? this.name,
+    role: role,
+    licensePlate: licensePlate ?? this.licensePlate,
+    phone: phone ?? this.phone,
+    biometricEnabled: biometricEnabled ?? this.biometricEnabled,
   );
 }
 

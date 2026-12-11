@@ -37,6 +37,7 @@ class MotionSensorService extends ChangeNotifier {
     SensorSettings initialSettings = SensorSettings.defaults,
     this.enableSosAuto = true,
     this.onCrashDetected,
+    this.onEventDetected,
   }) : _settings = initialSettings;
 
   static const int maxHistoryPoints = 50;
@@ -49,6 +50,7 @@ class MotionSensorService extends ChangeNotifier {
   final AlertService alertService;
   bool enableSosAuto;
   VoidCallback? onCrashDetected;
+  void Function(MotionAlertItem event)? onEventDetected;
 
   SensorSettings _settings;
   SensorSettings get settings => _settings;
@@ -308,6 +310,13 @@ class MotionSensorService extends ChangeNotifier {
             _lastEventMessage =
                 'Phát hiện va chạm mạnh (${effectiveCrashAcc.toStringAsFixed(1)} m/s²) -20đ';
             _upsertAlert(MotionEventType.crash, _lastEventMessage!, now);
+            onEventDetected?.call(
+              MotionAlertItem(
+                type: MotionEventType.crash,
+                message: _lastEventMessage!,
+                timestamp: now,
+              ),
+            );
             changed = true;
             if (enableSosAuto) {
               _isSosActive = true;
@@ -328,6 +337,13 @@ class MotionSensorService extends ChangeNotifier {
             _lastEventMessage =
                 'Phanh gấp (${accMagnitude.toStringAsFixed(1)} m/s²) -5đ';
             _upsertAlert(MotionEventType.harshBrake, _lastEventMessage!, now);
+            onEventDetected?.call(
+              MotionAlertItem(
+                type: MotionEventType.harshBrake,
+                message: _lastEventMessage!,
+                timestamp: now,
+              ),
+            );
             changed = true;
             unawaited(alertService.alertHarshBrake());
           }
@@ -353,6 +369,13 @@ class MotionSensorService extends ChangeNotifier {
             _lastEventMessage =
                 'Cua gắt (${gyroMagnitude.toStringAsFixed(1)} rad/s) -3đ';
             _upsertAlert(MotionEventType.sharpTurn, _lastEventMessage!, now);
+            onEventDetected?.call(
+              MotionAlertItem(
+                type: MotionEventType.sharpTurn,
+                message: _lastEventMessage!,
+                timestamp: now,
+              ),
+            );
             changed = true;
             unawaited(alertService.alertSharpTurn());
           }

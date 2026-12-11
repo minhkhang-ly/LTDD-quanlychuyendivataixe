@@ -12,7 +12,11 @@ import '../../services/database_service.dart';
 import '../../services/alert_service.dart';
 import '../../services/motion_sensor_service.dart';
 import '../../services/routing_service.dart';
+import '../../services/email_service.dart';
 import '../../screens/sos_countdown_screen.dart';
+import '../auth/identity_verification_dialog.dart';
+import '../auth/change_password_screen.dart';
+import '../login_screen.dart';
 import '../../theme/app_theme.dart';
 
 class DriverHomeScreen extends StatefulWidget {
@@ -24,13 +28,26 @@ class DriverHomeScreen extends StatefulWidget {
 
 class _DriverHomeScreenState extends State<DriverHomeScreen> {
   int tab = 0;
-  void logout() =>
-      Navigator.pushNamedAndRemoveUntil(context, '/', (_) => false);
+  void logout() => Navigator.pushAndRemoveUntil(
+    context,
+    MaterialPageRoute(builder: (_) => const LoginScreen()),
+    (_) => false,
+  );
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(tab == 0 ? 'Lịch trình được giao' : 'Lịch sử chuyến đi'),
       actions: [
+        IconButton(
+          tooltip: 'Đổi mật khẩu',
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => ChangePasswordScreen(user: widget.currentUser),
+            ),
+          ),
+          icon: const Icon(Icons.key),
+        ),
         IconButton(onPressed: logout, icon: const Icon(Icons.logout)),
       ],
     ),
@@ -82,6 +99,11 @@ class _TasksState extends State<_Tasks> {
   }
 
   Future<void> start(ScheduledTrip trip) async {
+    final verified = await verifyDriverIdentity(
+      context: context,
+      user: widget.user,
+    );
+    if (!verified || !mounted) return;
     await DatabaseService.instance.setTripStart(trip.id);
     if (!mounted) return;
     await Navigator.push(
@@ -219,10 +241,24 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
       ),
       enableSosAuto: widget.config.enableSosAuto,
       onCrashDetected: openSos,
+      onEventDetected: (event) => unawaited(_saveMotionEvent(event)),
     );
     sensor.startTrip();
     initGps();
     loadRoutes();
+  }
+
+  Future<void> _saveMotionEvent(MotionAlertItem event) async {
+    final currentPosition = position;
+    await DatabaseService.instance.saveMotionEvent(
+      tripId: widget.trip.id,
+      driverId: widget.user.id,
+      eventType: event.type.name,
+      message: event.message,
+      timestamp: event.timestamp,
+      latitude: currentPosition?.latitude,
+      longitude: currentPosition?.longitude,
+    );
   }
 
   Future<void> loadRoutes() async {
@@ -366,6 +402,7 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
   }
 
   Future<void> openSos() async {
+    final currentPosition = position;
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -375,6 +412,9 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen> {
             name: widget.user.name,
             licensePlate: widget.user.licensePlate,
           ),
+          emailService: EmailService(),
+          latitude: currentPosition?.latitude,
+          longitude: currentPosition?.longitude,
         ),
       ),
     );

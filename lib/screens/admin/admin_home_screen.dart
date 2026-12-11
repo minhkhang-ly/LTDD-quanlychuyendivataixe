@@ -3,21 +3,41 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/fleet_models.dart';
 import '../../services/database_service.dart';
 import '../../theme/app_theme.dart';
+import '../auth/change_password_screen.dart';
 import '../login_screen.dart';
 
 class AdminHomeScreen extends StatefulWidget {
-  const AdminHomeScreen({super.key});
+  const AdminHomeScreen({super.key, this.currentUser});
+  final FleetUser? currentUser;
   @override
   State<AdminHomeScreen> createState() => _AdminHomeScreenState();
 }
 
 class _AdminHomeScreenState extends State<AdminHomeScreen> {
   int tab = 0;
+
+  Future<void> changePassword() async {
+    var admin = widget.currentUser;
+    admin ??= await DatabaseService.instance.findUserByEmail(
+      DatabaseService.adminEmail,
+    );
+    if (!mounted || admin == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ChangePasswordScreen(user: admin!)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: const Text('Điều phối đội xe'),
       actions: [
+        IconButton(
+          tooltip: 'Đổi mật khẩu',
+          onPressed: changePassword,
+          icon: const Icon(Icons.key),
+        ),
         IconButton(
           tooltip: 'Đăng xuất',
           onPressed: () => Navigator.pushReplacement(
@@ -106,38 +126,94 @@ class _TripsTabState extends State<_TripsTab> {
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 DropdownButtonFormField<int>(
                   initialValue: driverId,
-                  decoration: const InputDecoration(labelText: 'Tài xế'),
+                  isExpanded: true,
+                  style: Theme.of(dialogContext).textTheme.bodyMedium
+                      ?.copyWith(fontSize: 14),
+                  decoration: const InputDecoration(
+                    labelText: 'Tài xế',
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 12,
+                    ),
+                  ),
                   items: drivers
                       .map(
-                        (d) =>
-                            DropdownMenuItem(value: d.id, child: Text(d.name)),
+                        (d) => DropdownMenuItem(
+                          value: d.id,
+                          child: Text(
+                            d.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                       )
                       .toList(),
                   onChanged: (value) => update(() => driverId = value!),
                 ),
+                const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
                   initialValue: origin,
+                  isExpanded: true,
+                  style: Theme.of(dialogContext).textTheme.bodyMedium
+                      ?.copyWith(fontSize: 14),
                   decoration: const InputDecoration(
                     labelText: 'Điểm xuất phát',
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 12,
+                    ),
                   ),
                   items: spots.keys
-                      .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                      .map(
+                        (s) => DropdownMenuItem(
+                          value: s,
+                          child: Text(
+                            s,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
                       .toList(),
                   onChanged: (value) => update(() => origin = value!),
                 ),
+                const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
                   initialValue: destination,
-                  decoration: const InputDecoration(labelText: 'Điểm đến'),
+                  isExpanded: true,
+                  style: Theme.of(dialogContext).textTheme.bodyMedium
+                      ?.copyWith(fontSize: 14),
+                  decoration: const InputDecoration(
+                    labelText: 'Điểm đến',
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 12,
+                    ),
+                  ),
                   items: spots.keys
-                      .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                      .map(
+                        (s) => DropdownMenuItem(
+                          value: s,
+                          child: Text(
+                            s,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
                       .toList(),
                   onChanged: (value) => update(() => destination = value!),
                 ),
-                const SizedBox(height: 8),
-                Text('Khởi hành: ${scheduled.toLocal()}'),
+                const SizedBox(height: 12),
+                Text(
+                  'Khởi hành: ${scheduled.toLocal().toString().substring(0, 16)}',
+                  style: Theme.of(dialogContext).textTheme.bodySmall
+                      ?.copyWith(fontSize: 13),
+                ),
               ],
             ),
           ),
@@ -372,11 +448,26 @@ class _ReportsTab extends StatefulWidget {
 
 class _ReportsTabState extends State<_ReportsTab> {
   List<ScheduledTrip> trips = [];
+  List<Map<String, Object?>> events = [];
+  String selectedEventType = 'all';
+  String selectedDriverId = 'all';
+  String selectedTripId = 'all';
+
   @override
   void initState() {
     super.initState();
-    DatabaseService.instance.trips().then((v) {
-      if (mounted) setState(() => trips = v);
+    load();
+  }
+
+  Future<void> load() async {
+    final results = await Future.wait([
+      DatabaseService.instance.trips(),
+      DatabaseService.instance.motionEvents(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      trips = results[0] as List<ScheduledTrip>;
+      events = results[1] as List<Map<String, Object?>>;
     });
   }
 
@@ -404,39 +495,177 @@ class _ReportsTabState extends State<_ReportsTab> {
   @override
   Widget build(BuildContext context) {
     final done = trips.where((t) => t.status == 'COMPLETED').toList();
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            stat('Hoàn thành', '${done.length}'),
-            stat(
-              'Lỗi phanh',
-              '${done.fold<int>(0, (n, t) => n + t.harshBrakeCount)}',
-            ),
-            stat(
-              'Lỗi cua gắt',
-              '${done.fold<int>(0, (n, t) => n + t.sharpTurnCount)}',
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        const Text(
-          'Lịch sử toàn đội',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-        ),
-        ...done.map(
-          (t) => Card(
-            child: ListTile(
-              title: Text('${t.tripCode} · ${t.driverName}'),
-              subtitle: Text('${t.originName} → ${t.destName}'),
-              trailing: Text('${t.safetyScore}/100'),
+    final eventDrivers = <String, String>{
+      for (final event in events)
+        (event['driver_id'] as int).toString(): event['driver_name'] as String,
+    };
+    final eventTrips = <String, String>{
+      for (final event in events)
+        (event['trip_id'] as int).toString(): event['trip_code'] as String,
+    };
+    final filteredEvents = events.where((event) {
+      return (selectedEventType == 'all' ||
+              event['event_type'] == selectedEventType) &&
+          (selectedDriverId == 'all' ||
+              event['driver_id'].toString() == selectedDriverId) &&
+          (selectedTripId == 'all' ||
+              event['trip_id'].toString() == selectedTripId);
+    }).toList();
+    return RefreshIndicator(
+      onRefresh: load,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              stat('Hoàn thành', '${done.length}'),
+              stat(
+                'Lỗi phanh',
+                '${done.fold<int>(0, (n, t) => n + t.harshBrakeCount)}',
+              ),
+              stat(
+                'Lỗi cua gắt',
+                '${done.fold<int>(0, (n, t) => n + t.sharpTurnCount)}',
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            'Lịch sử toàn đội',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          ...done.map(
+            (t) => Card(
+              child: ListTile(
+                title: Text('${t.tripCode} · ${t.driverName}'),
+                subtitle: Text('${t.originName} → ${t.destName}'),
+                trailing: Text('${t.safetyScore}/100'),
+              ),
             ),
           ),
-        ),
-      ],
+          const SizedBox(height: 20),
+          const Text(
+            'Sự kiện cảm biến',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              SizedBox(
+                width: 180,
+                child: DropdownButtonFormField<String>(
+                  initialValue: selectedEventType,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Loại sự kiện'),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'all',
+                      child: Text('Tất cả sự kiện'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'crash',
+                      child: Text('Va chạm mạnh'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'harshBrake',
+                      child: Text('Phanh gấp'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'sharpTurn',
+                      child: Text('Cua gắt'),
+                    ),
+                  ],
+                  onChanged: (value) =>
+                      setState(() => selectedEventType = value!),
+                ),
+              ),
+              SizedBox(
+                width: 220,
+                child: DropdownButtonFormField<String>(
+                  initialValue: selectedDriverId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Tài xế'),
+                  items: [
+                    const DropdownMenuItem(
+                      value: 'all',
+                      child: Text('Tất cả tài xế'),
+                    ),
+                    ...eventDrivers.entries.map(
+                      (entry) => DropdownMenuItem(
+                        value: entry.key,
+                        child: Text(
+                          entry.value,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (value) =>
+                      setState(() => selectedDriverId = value!),
+                ),
+              ),
+              SizedBox(
+                width: 200,
+                child: DropdownButtonFormField<String>(
+                  initialValue: selectedTripId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Chuyến đi'),
+                  items: [
+                    const DropdownMenuItem(
+                      value: 'all',
+                      child: Text('Tất cả chuyến đi'),
+                    ),
+                    ...eventTrips.entries.map(
+                      (entry) => DropdownMenuItem(
+                        value: entry.key,
+                        child: Text(
+                          entry.value,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (value) => setState(() => selectedTripId = value!),
+                ),
+              ),
+            ],
+          ),
+          if (events.isEmpty)
+            const ListTile(title: Text('Chưa có sự kiện được ghi nhận'))
+          else if (filteredEvents.isEmpty)
+            const ListTile(title: Text('Không có sự kiện phù hợp bộ lọc')),
+          ...filteredEvents.map((event) {
+            final time = DateTime.parse(event['timestamp'] as String)
+                .toLocal()
+                .toString();
+            final latitude = event['latitude'] as num?;
+            final longitude = event['longitude'] as num?;
+            final location = latitude == null || longitude == null
+                ? 'Không có vị trí GPS'
+                : '${latitude.toStringAsFixed(6)}, ${longitude.toStringAsFixed(6)}';
+            final type = switch (event['event_type']) {
+              'crash' => 'Va chạm mạnh',
+              'harshBrake' => 'Phanh gấp',
+              'sharpTurn' => 'Cua gắt',
+              _ => 'Sự kiện cảm biến',
+            };
+            return Card(
+              child: ListTile(
+                leading: const Icon(Icons.warning_amber_rounded),
+                title: Text('$type · ${event['trip_code']}'),
+                subtitle: Text(
+                  '${event['driver_name']}\n${event['message']}\n$time\n$location',
+                ),
+                isThreeLine: true,
+              ),
+            );
+          }),
+        ],
+      ),
     );
   }
 }

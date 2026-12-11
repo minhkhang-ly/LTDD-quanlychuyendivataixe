@@ -5,16 +5,23 @@ import 'package:intl/intl.dart';
 
 import '../models/driver_profile.dart';
 import '../services/alert_service.dart';
+import '../services/email_service.dart';
 
 class SosCountdownScreen extends StatefulWidget {
   const SosCountdownScreen({
     super.key,
     required this.alertService,
     required this.driver,
+    this.emailService,
+    this.latitude,
+    this.longitude,
   });
 
   final AlertService alertService;
   final DriverProfile driver;
+  final EmailService? emailService;
+  final double? latitude;
+  final double? longitude;
 
   @override
   State<SosCountdownScreen> createState() => _SosCountdownScreenState();
@@ -31,6 +38,8 @@ class _SosCountdownScreenState extends State<SosCountdownScreen>
   int _secondsRemaining = _initialSeconds;
   bool _sosDispatched = false;
   DateTime? _dispatchedAt;
+  bool _emailSent = false;
+  String? _emailStatus;
 
   @override
   void initState() {
@@ -64,10 +73,54 @@ class _SosCountdownScreenState extends State<SosCountdownScreen>
           _secondsRemaining = 0;
           _sosDispatched = true;
           _dispatchedAt = DateTime.now();
+          _emailStatus = 'Đang gửi email cảnh báo tới quản trị viên…';
         });
         unawaited(widget.alertService.alertSosDispatched());
+        unawaited(_dispatchSosEmail());
       }
     });
+  }
+
+  /// Gui email SOS that. Neu loi mang hoac thieu `.env` thi hien thi trang thai
+  /// mo phong nhe nhang, khong nem exception lam crash app.
+  Future<void> _dispatchSosEmail() async {
+    final service = widget.emailService ?? EmailService();
+    final recipient = service.adminRecipient;
+    if (!service.isConfigured || recipient.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _emailStatus =
+              'Chế độ mô phỏng: chưa cấu hình Gmail trong file .env, '
+              'email SOS không được gửi.';
+        });
+      }
+      return;
+    }
+    try {
+      final result = await service.sendSosAlertEmail(
+        adminEmail: recipient,
+        driverName: widget.driver.name,
+        licensePlate: widget.driver.licensePlate,
+        lat: widget.latitude ?? 0,
+        lng: widget.longitude ?? 0,
+        timestamp: _dispatchedAt ?? DateTime.now(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _emailSent = result.ok;
+        _emailStatus = result.ok
+            ? 'Đã gửi email cảnh báo SOS tới $recipient'
+            : 'Không gửi được email SOS (${result.message}). '
+                  'Tín hiệu trên thiết bị vẫn được ghi nhận.';
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _emailStatus =
+            'Không gửi được email SOS (${error.toString()}). '
+            'Tín hiệu trên thiết bị vẫn được ghi nhận.';
+      });
+    }
   }
 
   void _cancelSos() {
@@ -300,6 +353,40 @@ class _SosCountdownScreenState extends State<SosCountdownScreen>
               height: 1.4,
             ),
           ),
+          if (_emailStatus != null) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.25),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    _emailSent
+                        ? Icons.mark_email_read_rounded
+                        : Icons.email_rounded,
+                    color: _emailSent ? Colors.greenAccent : Colors.amber,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _emailStatus!,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.92),
+                        fontSize: 12.5,
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
